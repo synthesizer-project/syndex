@@ -31,14 +31,17 @@ const API = "https://api.github.com";
  * fault, so the link says who it is for before it is followed.
  *
  * @param {string} origin Where the portal is being served from.
+ * @param {number | null} submissionId The submission to open, or the queue.
  * @returns {string[]} Lines to append to an issue body.
  */
-function reviewFooter(origin) {
+function reviewFooter(origin, submissionId = null) {
   return [
-    `[Open the review queue](${origin}/syndex/review)`,
+    submissionId === null
+      ? `[Open the review queue](${origin}/syndex/review)`
+      : `[Review this submission](${origin}/syndex/review/${submissionId})`,
     "",
     "_That page needs the reviewer role. If you do not have it, it will say",
-    "so rather than showing you the queue._",
+    "so rather than showing you the page._",
   ];
 }
 
@@ -160,7 +163,7 @@ export function notifySubmission(env, origin, submission) {
       "",
       "The file itself is in the submissions bucket and is not attached here.",
       "",
-      ...reviewFooter(origin),
+      ...reviewFooter(origin, submission.submission_id),
     ].join("\n"),
     ["submission"],
   );

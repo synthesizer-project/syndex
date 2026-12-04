@@ -16,6 +16,7 @@
 import { BASE } from "../base.js";
 import {
   STALE_AFTER_MS,
+  localFilename,
   publishMetadata,
   publishable,
 } from "../data/publication.js";
@@ -122,35 +123,18 @@ export const Deprecation = ({ dataset }) => {
 };
 
 /**
- * One step of a review, which opens when it is acknowledged.
+ * The command that fetches a submission's file from the bucket.
  *
- * A checkbox rather than a details element, because what is wanted is not
- * "show me this" but "I have done this": the same control that reveals the
- * command is the record that somebody said they ran it. Nothing is enforced
- * -- a reviewer who wants to approve without fetching the file still can --
- * but skipping a step becomes something they did rather than something that
- * happened to them.
+ * Saved under the name `localFilename` gives it, extension and all, so the
+ * file on disk says what it is and the commands after it name the same file.
  *
- * @param {object} props Component props.
- * @returns {unknown} The rendered step.
+ * @param {object} submission The submission row.
+ * @param {string} bucket The submissions bucket's name.
+ * @returns {string} The command.
  */
-const ReviewStep = ({ id, number, title, hint, children }) => (
-  <li class="review-step">
-    <input type="checkbox" id={id} class="peer sr-only" />
-    <label
-      for={id}
-      class="flex cursor-pointer items-baseline gap-3 text-sm peer-checked:text-text"
-    >
-      <span class="label-caps">{number}</span>
-      <span class="flex-1">
-        {title}
-        <span class="mt-0.5 block text-xs text-muted">{hint}</span>
-      </span>
-      <span aria-hidden="true" class="tick label-caps text-accent-light"></span>
-    </label>
-    <div class="mt-3 hidden peer-checked:block">{children}</div>
-  </li>
-);
+function fetchCommand(submission, bucket) {
+  return `npx wrangler r2 object get ${bucket}/${submission.r2_key} --file ${localFilename(submission)} --remote`;
+}
 
 /**
  * The commands that publish a submission, carrying what its contributor wrote.
@@ -165,12 +149,14 @@ const ReviewStep = ({ id, number, title, hint, children }) => (
  * @returns {string} The shell commands, a dry run before the real one.
  */
 export function publishCommands(submission) {
+  const file = localFilename(submission);
   const entry = publishMetadata(submission);
   const type =
     submission.data_type === "other" ? "CHOOSE-A-TYPE" : submission.data_type;
   const metadata = `${submission.name}.json`;
-  const upload = `syndex-upload ${submission.name} --metadata ${metadata} --data-type ${type}`;
-  const json = JSON.stringify({ files: { [submission.name]: entry } }, null, 2);
+  const upload = `syndex-upload ${file} --metadata ${metadata} --data-type ${type}`;
+  // Keyed by the filename, which is what syndex-upload matches entries on.
+  const json = JSON.stringify({ files: { [file]: entry } }, null, 2);
 
   return [
     `cat > ${metadata} <<'SYNDEX_EOF'`,
@@ -185,8 +171,9 @@ export function publishCommands(submission) {
 /**
  * The stages a submission passes through, in order.
  *
- * One list read twice: as the flow chart across the top of the queue, and as
- * the sections of the page each box links to, so the two cannot disagree.
+ * One list read twice: as the flow chart across the top of the queue and of
+ * a submission's page, and as the sections of that page each box links to,
+ * so the two cannot disagree.
  */
 export const STAGES = [
   {
@@ -194,110 +181,163 @@ export const STAGES = [
     title: "Submitted",
     who: "Contributor",
     summary: "Metadata and file sent",
-    body: [
-      "Somebody with the contributor role fills in the form at /syndex/submit, or runs syndex-submit from a machine that already has the file. The file arrives in 90 MiB pieces in the submissions bucket.",
-      "A submission only reaches this queue once its file has arrived. One registered and abandoned stays on the contributor's own page, marked as having sent nothing.",
-    ],
+    body:
+      "What the contributor says this is. A submission reaches the queue " +
+      "once its file has arrived in the submissions bucket.",
   },
   {
     id: "validated",
     title: "Validated",
     who: "Automatic",
     summary: "syndex-check runs on GitHub Actions",
-    body: [
-      "Completing an upload starts a GitHub Actions run that fetches the file, runs syndex-check, hashes it, and posts the verdict back. The badge on each card is that verdict: passed, failed, or ambiguous (nothing identified, so the type is the reviewer's call).",
-      "It also says whether the catalogue or the queue already holds exactly these bytes. A failed or missing verdict blocks nothing: read the report, or run the checker yourself in the next stage.",
-    ],
+    body:
+      "What the file says it is, from syndex-check run on GitHub Actions " +
+      "when the upload finished. A failed or missing verdict blocks nothing: " +
+      "run the checker yourself in the next stage.",
   },
   {
     id: "checked",
     title: "Checked",
     who: "Reviewer",
     summary: "Fetch the file and read it",
-    body: [
-      "Download the file from the submissions bucket with the command on the submission's page, and run syndex-check on it. Look at the type, the axes, and whether the name, description and citations describe what is actually there.",
-      "Questions go to the contributor by email; their address is on the submission. If it is wrong in a way they cannot fix, reject it now with a note saying why.",
-    ],
+    body:
+      "Fetch the file and run the checker on it. Compare the type, the axes, " +
+      "and whether the name, description and citations in stage 1 describe " +
+      "what is actually there.",
   },
   {
     id: "decided",
     title: "Approved",
     who: "Reviewer",
     summary: "Approve, or reject with a note",
-    body: [
-      "Approve on the submission's page once you are satisfied. Approving publishes it: the next stage starts at once, with nothing more for you to run.",
-      "Rejecting can be done at any stage, with a note the contributor reads on their submission page. Neither decision is undone from here; a published mistake is a deprecation and a new release.",
-    ],
+    body:
+      "Approving publishes it at once, with nothing more for you to run. " +
+      "Rejecting sends the contributor your note. Neither is undone from " +
+      "here; a published mistake is a deprecation and a new release.",
   },
   {
     id: "published",
     title: "Published",
     who: "Automatic",
     summary: "syndex-upload runs on GitHub Actions",
-    body: [
-      "Approval starts a GitHub Actions run that fetches the file, publishes it with syndex-upload using what the contributor wrote (display name, description, citations), makes it the dataset's current release, and renders its preview plot. The submission's page says whether it is running, done, or failed.",
-      "A failed run, or one that could not be started, leaves a Try again button and the commands to publish it by hand. Runners have 14 GB of disk, so the largest grids are published by hand from a machine that already has them.",
-    ],
+    body:
+      "A GitHub Actions run publishes the file with syndex-upload, using " +
+      "what the contributor wrote, makes it the current release, and renders " +
+      "its preview. Runners have 14 GB of disk, so the largest grids are " +
+      "published by hand from a machine that already has them.",
   },
 ];
 
 /**
- * The stages as a row of linked boxes, wrapping to a column on a phone.
+ * Which stage a submission is waiting in.
  *
+ * @param {object} submission The submission row.
+ * @returns {string} The id of a stage in `STAGES`.
+ */
+function currentStage(submission) {
+  if (submission.state === "rejected") return "decided";
+  if (submission.state === "approved") return "published";
+  if (submission.uploaded_at === null) return "submitted";
+  if (submission.validation_state === "running") return "validated";
+  return "checked";
+}
+
+/**
+ * The stages as a row of boxes, wrapping to a column on a phone.
+ *
+ * On a submission's page each box links to its section below and the stage
+ * the submission is waiting in is marked; on the queue it is a summary of
+ * the process and links nowhere.
+ *
+ * @param {object} props Component props.
+ * @param {string | null} props.current The stage to mark, or none.
  * @returns {unknown} The rendered flow chart.
  */
-const ReviewFlow = () => (
+const ReviewFlow = ({ current = null }) => (
   <nav aria-label="How a submission is reviewed" class="mb-10">
     <ol class="flex flex-col gap-2 sm:flex-row sm:items-stretch">
-      {STAGES.map((stage, index) => (
-        <li class="flex flex-1 flex-col items-stretch gap-2 sm:flex-row sm:items-center">
-          <a
-            href={`${BASE}/review/process#${stage.id}`}
-            class="card card-link block flex-1 p-3 text-text no-underline"
-          >
+      {STAGES.map((stage, index) => {
+        const here = stage.id === current;
+        const box = `card block flex-1 p-3 text-text no-underline ${
+          here ? "border-accent-light" : ""
+        } ${current === null ? "" : "card-link"}`;
+        const inner = (
+          <>
             <span class="label-caps block">
               {index + 1} · {stage.who}
             </span>
             <span class="block">{stage.title}</span>
             <span class="block text-xs text-muted">{stage.summary}</span>
-          </a>
-          {index < STAGES.length - 1 && (
-            <span aria-hidden="true" class="text-center text-muted">
-              <span class="sm:hidden">↓</span>
-              <span class="hidden sm:inline">→</span>
-            </span>
-          )}
-        </li>
-      ))}
+          </>
+        );
+        return (
+          <li class="flex flex-1 flex-col items-stretch gap-2 sm:flex-row sm:items-center">
+            {current === null ? (
+              <div class={box}>{inner}</div>
+            ) : (
+              <a
+                href={`#${stage.id}`}
+                class={box}
+                aria-current={here ? "step" : undefined}
+              >
+                {inner}
+              </a>
+            )}
+            {index < STAGES.length - 1 && (
+              <span aria-hidden="true" class="text-center text-muted">
+                <span class="sm:hidden">↓</span>
+                <span class="hidden sm:inline">→</span>
+              </span>
+            )}
+          </li>
+        );
+      })}
     </ol>
   </nav>
 );
 
 /**
- * What each stage of a review involves, one section per box of the chart.
+ * One stage of a submission's page: what it is, where the submission is
+ * relative to it, and everything needed to do it.
  *
  * @param {object} props Component props.
- * @returns {unknown} The rendered page.
+ * @param {number} props.index The stage's place in `STAGES`.
+ * @param {string} props.status "done", "now", or "later".
+ * @returns {unknown} The rendered section.
  */
-export const ReviewProcess = ({ counts }) => (
-  <Layout title="How review works" counts={counts} active={null}>
-    <p class="mb-4 text-sm">
-      <a href={`${BASE}/review`}>Back to the queue</a>
-    </p>
-    <h1 class="mb-8 text-3xl sm:text-4xl">How review works</h1>
-    <ReviewFlow />
-    {STAGES.map((stage, index) => (
-      <section id={stage.id} class="card mb-5 scroll-mt-6 p-6">
-        <h2 class="mb-1 text-xl">
+const Stage = ({ index, status, children }) => {
+  const stage = STAGES[index];
+  return (
+    <section id={stage.id} class="mb-12 scroll-mt-6">
+      <div class="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-line pb-2">
+        <h2 class="text-xl">
           {index + 1}. {stage.title}
         </h2>
-        <p class="label-caps mb-4">{stage.who}</p>
-        {stage.body.map((paragraph) => (
-          <p class="mb-3 max-w-prose last:mb-0">{paragraph}</p>
-        ))}
-      </section>
-    ))}
-  </Layout>
+        <span class="label-caps">{stage.who}</span>
+        <span
+          class={`label-caps ml-auto ${status === "now" ? "text-accent-light" : ""}`}
+        >
+          {{ done: "done", now: "you are here", later: "not yet" }[status]}
+        </span>
+      </div>
+      <p class="mb-5 max-w-prose text-sm text-muted">{stage.body}</p>
+      {children}
+    </section>
+  );
+};
+
+/**
+ * A labelled command, for a stage that has more than one.
+ *
+ * @param {object} props Component props.
+ * @param {string} props.label What running it does.
+ * @returns {unknown} The rendered step.
+ */
+const Step = ({ label, children }) => (
+  <div class="mb-4 last:mb-0">
+    <p class="label-caps mb-2">{label}</p>
+    {children}
+  </div>
 );
 
 /**
@@ -386,7 +426,7 @@ const Publication = ({ submission, bucket }) => {
               Read the dry run before the real one.
             </p>
             <Command>
-              {`npx wrangler r2 object get ${bucket}/${submission.r2_key} --file ${submission.name} --remote\n`}
+              {`${fetchCommand(submission, bucket)}\n`}
               {publishCommands(submission)}
             </Command>
           </details>
@@ -493,126 +533,6 @@ const SubmissionCard = ({ submission }) => {
         </div>
       </a>
     </li>
-  );
-};
-
-/**
- * What a reviewer has to do next, and the controls to do it.
- *
- * One card, first on the page and set apart by its border, because it is the
- * reason the page was opened. What it holds follows the state: the checks and
- * the decision while pending, the publication once approved, the note once
- * rejected.
- *
- * @param {object} props Component props.
- * @param {object} props.submission The submission row.
- * @param {string} props.bucket The submissions bucket's name.
- * @returns {unknown} The rendered card.
- */
-const NextStep = ({ submission, bucket }) => {
-  const pending = submission.state === "pending";
-  const arrived = submission.uploaded_at !== null;
-  const title = pending
-    ? "Decide"
-    : submission.state === "approved"
-      ? "Publication"
-      : "Rejected";
-
-  return (
-    <section class="card mb-6 border-accent-light p-6">
-      <h2 class="mb-4 text-xl">{title}</h2>
-
-      {pending && !arrived && (
-        <p class="text-sm text-muted">
-          The file has not arrived yet, so there is nothing to approve. It can
-          still be rejected.
-        </p>
-      )}
-
-      {pending && arrived && (
-        // Each step acknowledged before the next opens. Nothing is enforced
-        // -- a reviewer can approve without fetching the file -- but skipping
-        // a step becomes a thing somebody did rather than a thing that
-        // happened.
-        <ol class="review-steps mb-5 space-y-3">
-          <ReviewStep
-            id={`fetch-${submission.submission_id}`}
-            number={1}
-            title="Fetch the file"
-            hint="Download it from the submissions bucket."
-          >
-            <Command>
-              npx wrangler r2 object get {bucket}/{submission.r2_key} --file{" "}
-              {submission.name} --remote
-            </Command>
-          </ReviewStep>
-
-          <ReviewStep
-            id={`check-${submission.submission_id}`}
-            number={2}
-            title="Check it yourself"
-            hint={
-              "Compare what the file contains with what the contributor " +
-              "says, and optionally rerun the validation."
-            }
-          >
-            <Command>syndex-check {submission.name}</Command>
-          </ReviewStep>
-        </ol>
-      )}
-
-      {pending && (
-        <form
-          method="post"
-          action={`${BASE}/review/${submission.submission_id}`}
-          class="flex flex-wrap items-end gap-3 border-t border-line pt-4"
-        >
-          <label for={`note-${submission.submission_id}`} class="min-w-48 flex-1">
-            <span class="label-caps mb-1 block">Note to the contributor</span>
-            <input
-              id={`note-${submission.submission_id}`}
-              name="reviewer_note"
-              maxlength="1000"
-              placeholder="Why, especially if you are rejecting it."
-              class="w-full rounded-lg border border-muted bg-bg px-3 py-1.5"
-            />
-          </label>
-          <button
-            type="submit"
-            name="decision"
-            value="approved"
-            data-confirm={`Approve ${submission.name}? It is published to the catalogue at once, the contributor is told, and neither is undone from here.`}
-            class="btn"
-          >
-            Approve and publish
-          </button>
-          <button
-            type="submit"
-            name="decision"
-            value="rejected"
-            data-confirm={`Reject ${submission.name}? The contributor is told, with the note above, and the decision is not undone from here.`}
-            class="btn-quiet"
-          >
-            Reject
-          </button>
-        </form>
-      )}
-
-      {submission.state === "approved" && (
-        <Publication submission={submission} bucket={bucket} />
-      )}
-
-      {!pending && (
-        <div class={submission.state === "approved" ? "mt-4 border-t border-line pt-4" : ""}>
-          <Fields
-            entries={[
-              ["decided", submission.reviewed_at ? date(submission.reviewed_at) : null],
-              ["note", submission.reviewer_note],
-            ]}
-          />
-        </div>
-      )}
-    </section>
   );
 };
 
@@ -820,10 +740,13 @@ export const Review = ({
 };
 
 /**
- * One submission, on a page of its own, with the decision on it.
+ * One submission, on a page of its own, laid out as the stages it passes
+ * through.
  *
- * Status first, then what to do about it, then the two things a reviewer
- * compares: what the contributor says, and what the file contains.
+ * The flow chart at the top marks where it is and links to each stage
+ * below, and each stage carries everything needed to do it -- what to read,
+ * the commands to run, the decision -- so a reviewer arriving from a link
+ * has nothing else to open.
  *
  * @param {object} props Component props.
  * @returns {unknown} The rendered page.
@@ -833,25 +756,141 @@ export const SubmissionReview = ({
   submission,
   bucket,
   duplicate = null,
-}) => (
-  <Layout title={`Review ${submission.name}`} counts={counts} active={null}>
-    <p class="mb-4 text-sm">
-      <a href={`${BASE}/review`}>Back to the queue</a>
-    </p>
-    <h1 class="text-2xl break-all sm:text-3xl">{submission.name}</h1>
-    <p class="mt-1 mb-6 text-muted">{submission.display_name}</p>
-    <div class="mb-8">
-      <StatusStrip submission={submission} duplicate={duplicate} />
-    </div>
+}) => {
+  const pending = submission.state === "pending";
+  const arrived = submission.uploaded_at !== null;
+  const current = currentStage(submission);
+  const at = STAGES.findIndex((stage) => stage.id === current);
+  const finished =
+    submission.state === "approved" && submission.publication_state === "published";
+  const status = (index) =>
+    index < at || finished ? "done" : index === at ? "now" : "later";
+  const file = localFilename(submission);
 
-    <NextStep submission={submission} bucket={bucket} />
+  return (
+    <Layout title={`Review ${submission.name}`} counts={counts} active={null}>
+      <p class="mb-4 text-sm">
+        <a href={`${BASE}/review`}>Back to the queue</a>
+      </p>
+      <h1 class="text-2xl break-all sm:text-3xl">{submission.name}</h1>
+      <p class="mt-1 mb-6 text-muted">{submission.display_name}</p>
+      <div class="mb-8">
+        <StatusStrip submission={submission} duplicate={duplicate} />
+      </div>
 
-    <div class="grid items-start gap-x-6 lg:grid-cols-2">
-      <Claim submission={submission} />
-      <CheckReport submission={submission} duplicate={duplicate} />
-    </div>
-  </Layout>
-);
+      <ReviewFlow current={current} />
+
+      <Stage index={0} status={status(0)}>
+        <Claim submission={submission} />
+      </Stage>
+
+      <Stage index={1} status={status(1)}>
+        <CheckReport submission={submission} duplicate={duplicate} />
+      </Stage>
+
+      <Stage index={2} status={status(2)}>
+        <section class="card p-6">
+          {arrived ? (
+            <>
+              <Step label="Fetch the file">
+                <Command>{fetchCommand(submission, bucket)}</Command>
+              </Step>
+              <Step label="Check it">
+                <Command>syndex-check {file}</Command>
+              </Step>
+              {submission.submitter_email && (
+                <Step label="Questions">
+                  <p class="text-sm">
+                    Ask the contributor at{" "}
+                    <a href={`mailto:${submission.submitter_email}`} class="break-all">
+                      {submission.submitter_email}
+                    </a>
+                    .
+                  </p>
+                </Step>
+              )}
+            </>
+          ) : (
+            <p class="text-sm text-muted">
+              The file has not arrived yet, so there is nothing to fetch.
+            </p>
+          )}
+        </section>
+      </Stage>
+
+      <Stage index={3} status={status(3)}>
+        <section class="card p-6">
+          {pending ? (
+            <form
+              method="post"
+              action={`${BASE}/review/${submission.submission_id}`}
+              class="flex flex-wrap items-end gap-3"
+            >
+              {!arrived && (
+                <p class="w-full text-sm text-muted">
+                  The file has not arrived yet, so there is nothing to approve.
+                  It can still be rejected.
+                </p>
+              )}
+              <label for={`note-${submission.submission_id}`} class="min-w-48 flex-1">
+                <span class="label-caps mb-1 block">Note to the contributor</span>
+                <input
+                  id={`note-${submission.submission_id}`}
+                  name="reviewer_note"
+                  maxlength="1000"
+                  placeholder="Why, especially if you are rejecting it."
+                  class="w-full rounded-lg border border-muted bg-bg px-3 py-1.5"
+                />
+              </label>
+              {arrived && (
+                <button
+                  type="submit"
+                  name="decision"
+                  value="approved"
+                  data-confirm={`Approve ${submission.name}? It is published to the catalogue at once, the contributor is told, and neither is undone from here.`}
+                  class="btn"
+                >
+                  Approve and publish
+                </button>
+              )}
+              <button
+                type="submit"
+                name="decision"
+                value="rejected"
+                data-confirm={`Reject ${submission.name}? The contributor is told, with the note above, and the decision is not undone from here.`}
+                class="btn-quiet"
+              >
+                Reject
+              </button>
+            </form>
+          ) : (
+            <Fields
+              entries={[
+                ["decision", <StateBadge state={submission.state} />],
+                ["decided", submission.reviewed_at ? date(submission.reviewed_at) : null],
+                ["note", submission.reviewer_note],
+              ]}
+            />
+          )}
+        </section>
+      </Stage>
+
+      <Stage index={4} status={status(4)}>
+        <section class="card p-6">
+          {submission.state === "approved" ? (
+            <Publication submission={submission} bucket={bucket} />
+          ) : (
+            <p class="text-sm text-muted">
+              {pending
+                ? "Starts by itself when you approve."
+                : "Rejected, so nothing is published."}
+            </p>
+          )}
+        </section>
+      </Stage>
+    </Layout>
+  );
+};
 
 /**
  * Everything already settled, on a page of its own.

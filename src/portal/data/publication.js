@@ -16,6 +16,38 @@
 import { dispatch, fetchUrl, validationConfigured } from "./validation.js";
 
 /**
+ * What to call a submission's file once it is out of the bucket.
+ *
+ * The object is keyed by the catalogue name with no extension, because the
+ * key is fixed before the file is chosen. The checker has since read the
+ * bytes and said what format they are, so the copy on disk -- and the
+ * filename the catalogue publishes it under -- can say so too.
+ *
+ * @param {object} submission The submission row.
+ * @returns {string} The dataset name with the detected format's extension.
+ */
+export function localFilename(submission) {
+  let format = null;
+  try {
+    format = JSON.parse(submission.validation_report_json ?? "null")?.format;
+  } catch {
+    format = null;
+  }
+  // Formats the checker names by what the bytes are rather than by an
+  // extension say nothing a suffix could. Before any check has run, every
+  // type the catalogue takes is HDF5 in practice.
+  // ponytail: assumes HDF5 when unchecked; read the bytes if other formats arrive.
+  const extension =
+    format === "gzip"
+      ? "gz"
+      : typeof format === "string" && /^[a-z0-9]+$/.test(format) &&
+          !["binary", "text", "unknown"].includes(format)
+        ? format
+        : "hdf5";
+  return `${submission.name}.${extension}`;
+}
+
+/**
  * What syndex-upload needs to publish a submission as its contributor
  * described it.
  *
@@ -89,8 +121,12 @@ export async function requestPublication(env, origin, submission) {
     submission_id: submission.submission_id,
     attempt: submission.publication_attempt,
     name: submission.name,
+    filename: localFilename(submission),
     data_type: submission.data_type,
-    metadata: { files: { [submission.name]: publishMetadata(submission) } },
+    // Keyed by the filename, which is what syndex-upload matches entries on.
+    metadata: {
+      files: { [localFilename(submission)]: publishMetadata(submission) },
+    },
     fetch_url: await fetchUrl(env, origin, submission),
     report_url: `${origin}/syndex/publish/${submission.submission_id}`,
   });

@@ -27,7 +27,6 @@ import { ACCOUNTS_SHOWN, Accounts } from "../pages/people.jsx";
 import {
   PreviousSubmissions,
   Review,
-  ReviewProcess,
   SubmissionReview,
 } from "../pages/review.jsx";
 import { NotFound } from "../pages/refusals.jsx";
@@ -150,12 +149,6 @@ routes.get("/review", async (c) =>
     <Review {...(await reviewState(c))} viewer={c.get("viewer").user} />,
     { cache: "no-store" },
   ),
-);
-
-routes.get("/review/process", async (c) =>
-  page(c, <ReviewProcess counts={await tabCounts(c.env.DB)} />, {
-    cache: "no-store",
-  }),
 );
 
 routes.get("/review/previous", async (c) => {

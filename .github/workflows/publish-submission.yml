@@ -30,6 +30,10 @@ jobs:
     name: Publish
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # Issues, to close the one that announced the submission.
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v4
 
@@ -127,6 +131,28 @@ jobs:
         run: |
           rm -f "$SOURCE"
           syndex-previews --only "$NAME" --apply
+
+      # The portal opened an issue when the file arrived; once the dataset is
+      # in the catalogue there is nothing left for it to ask anybody. Matched
+      # on its exact title, which the portal writes from the dataset name, and
+      # allowed to fail: a stray open issue is no reason to call this a
+      # failed publication.
+      - name: Close the submission's issue
+        if: always() && steps.publish.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_URL: ${{ github.event.client_payload.report_url }}
+        run: |
+          title="Submission waiting: $NAME"
+          dataset="${REPORT_URL%%/syndex/*}/syndex/datasets/$NAME"
+          gh issue list --repo "$GITHUB_REPOSITORY" --label submission \
+            --state open --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[].number" |
+          while read -r number; do
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY" \
+              --comment "Published: $dataset"
+          done
 
       # Only when publishing itself failed. Anything before "Report back" --
       # a fetch that ran out of disk, a refusal from syndex-upload -- lands

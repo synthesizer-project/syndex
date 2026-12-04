@@ -39,7 +39,7 @@ jobs:
 
       # From the checkout, so a submission is published by the code on main.
       - name: Install the publisher
-        run: pip install .
+        run: pip install ".[publish,plots]"
 
       # Everything from the payload is read from the event file rather than
       # interpolated into the script, and checked before it is used: the name

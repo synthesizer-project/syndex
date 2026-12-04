@@ -228,7 +228,9 @@ Sign-in is unavailable rather than broken until all of this exists:
 Notification issues need `GITHUB_ISSUE_REPO` (`owner/name`) in `vars` and
 `GITHUB_ISSUE_TOKEN` as a secret. They are advisory: a failure is logged and
 the request it was about still succeeds. Nothing written into an issue includes
-an email address.
+an email address. A submission's issue is closed when it is settled: by the
+publishing workflow once it is in the catalogue, and by the portal when it is
+rejected, with a comment that says so and leaves out the reviewer's note.
 
 ## Submissions
 

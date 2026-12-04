@@ -2922,6 +2922,42 @@ const tests = {
     assert.doesNotMatch(sent[0].body, /@example\.org/);
   },
 
+  async "a rejected submission's issue is closed, and only its own"() {
+    const { closeSubmissionIssue } = await import("../src/portal/data/notify.js");
+    const sent = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      sent.push({ url, method: init.method, body: init.body && JSON.parse(init.body) });
+      if (init.method === "GET") {
+        return Response.json([
+          { number: 3, title: `Submission waiting: ${SUBMISSION.name}` },
+          { number: 4, title: `Submission waiting: ${SUBMISSION.name}-v2` },
+          { number: 5, title: `Submission waiting: ${SUBMISSION.name}`, pull_request: {} },
+        ]);
+      }
+      return Response.json({});
+    };
+    try {
+      await closeSubmissionIssue(
+        { GITHUB_ISSUE_REPO: "o/r", GITHUB_ISSUE_TOKEN: "t" },
+        SUBMISSION,
+        "Rejected in review.",
+      );
+    } finally {
+      globalThis.fetch = real;
+    }
+
+    assert.match(sent[0].url, /\/repos\/o\/r\/issues\?labels=submission&state=open/);
+    // The exact title only: not a longer name that starts the same, and not
+    // a pull request that happens to share it.
+    assert.deepEqual(
+      sent.slice(1).map(({ url, method }) => `${method} ${url.replace(/.*\/repos\/o\/r/, "")}`),
+      ["POST /issues/3/comments", "PATCH /issues/3"],
+    );
+    assert.equal(sent[1].body.body, "Rejected in review.");
+    assert.equal(sent[2].body.state, "closed");
+  },
+
   async "reviewing records a decision and does not publish anything"() {
     const { status, body } = await call("/syndex/review/7", {
       DB: stubDb({ rows: { viewer: { ...USER, role: "reviewer" } } }),

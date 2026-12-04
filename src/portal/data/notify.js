@@ -59,6 +59,27 @@ function notificationsConfigured(env) {
 }
 
 /**
+ * One request to the repository's part of the GitHub API.
+ *
+ * @param {object} env Worker bindings and secrets.
+ * @param {string} path Below `/repos/OWNER/NAME`.
+ * @param {object} [init] Method and JSON body, when not a GET.
+ * @returns {Promise<Response>} GitHub's answer.
+ */
+function github(env, path, { method = "GET", body } = {}) {
+  return fetch(`${API}/repos/${env.GITHUB_ISSUE_REPO}${path}`, {
+    method,
+    headers: {
+      accept: "application/vnd.github+json",
+      authorization: `Bearer ${env.GITHUB_ISSUE_TOKEN}`,
+      "content-type": "application/json",
+      "user-agent": USER_AGENT,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+/**
  * Open one issue, or quietly do nothing.
  *
  * @param {object} env Worker bindings and secrets.
@@ -73,19 +94,10 @@ async function openIssue(env, title, body, labels = []) {
   }
 
   try {
-    const response = await fetch(
-      `${API}/repos/${env.GITHUB_ISSUE_REPO}/issues`,
-      {
-        method: "POST",
-        headers: {
-          accept: "application/vnd.github+json",
-          authorization: `Bearer ${env.GITHUB_ISSUE_TOKEN}`,
-          "content-type": "application/json",
-          "user-agent": USER_AGENT,
-        },
-        body: JSON.stringify({ title, body, labels }),
-      },
-    );
+    const response = await github(env, "/issues", {
+      method: "POST",
+      body: { title, body, labels },
+    });
     if (!response.ok) {
       console.error(
         JSON.stringify({
@@ -153,7 +165,7 @@ export function notifyAccessRequest(env, origin, user, note) {
 export function notifySubmission(env, origin, submission) {
   return openIssue(
     env,
-    `Submission waiting: ${submission.name}`,
+    submissionIssueTitle(submission),
     [
       `**${submission.display_name}** has been submitted for review.`,
       "",
@@ -167,4 +179,74 @@ export function notifySubmission(env, origin, submission) {
     ].join("\n"),
     ["submission"],
   );
+}
+
+/**
+ * The title a submission's issue is opened under, and found again by.
+ *
+ * @param {object} submission The submission row.
+ * @returns {string} The issue title.
+ */
+function submissionIssueTitle(submission) {
+  return `Submission waiting: ${submission.name}`;
+}
+
+/**
+ * Close the issue that announced a submission, once nothing is waiting.
+ *
+ * Found by its title among the open submission issues rather than by a
+ * stored number: the issue is opened after the response is sent, and an
+ * issue opened by hand under the same title is waiting for the same thing.
+ * Published submissions are closed by the workflow that publishes them; this
+ * is for the ones that never reach it.
+ *
+ * The comment says what happened and nothing more. The reviewer's note is
+ * written to the contributor, and the repository is read by more people.
+ *
+ * @param {object} env Worker bindings and secrets.
+ * @param {object} submission The submission row.
+ * @param {string} comment Why it is being closed.
+ * @returns {Promise<void>} Resolves whether or not anything was closed.
+ */
+export async function closeSubmissionIssue(env, submission, comment) {
+  if (!notificationsConfigured(env)) {
+    return;
+  }
+
+  const title = submissionIssueTitle(submission);
+  try {
+    // ponytail: first 100 open submission issues only; page through if the
+    // queue of announced-but-undecided submissions ever grows past that.
+    const listed = await github(
+      env,
+      "/issues?labels=submission&state=open&per_page=100",
+    );
+    if (!listed.ok) {
+      throw new Error(`listing issues answered ${listed.status}`);
+    }
+    const matches = (await listed.json()).filter(
+      (issue) => issue.title === title && !issue.pull_request,
+    );
+    for (const { number } of matches) {
+      await github(env, `/issues/${number}/comments`, {
+        method: "POST",
+        body: { body: comment },
+      });
+      const closed = await github(env, `/issues/${number}`, {
+        method: "PATCH",
+        body: { state: "closed", state_reason: "not_planned" },
+      });
+      if (!closed.ok) {
+        throw new Error(`closing #${number} answered ${closed.status}`);
+      }
+    }
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        message: "Could not close a submission's issue",
+        error: error instanceof Error ? error.message : String(error),
+        title,
+      }),
+    );
+  }
 }

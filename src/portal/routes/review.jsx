@@ -16,6 +16,7 @@ import { Hono } from "hono";
 
 import { BASE } from "../base.js";
 import { endSessions } from "../data/auth.js";
+import { closeSubmissionIssue } from "../data/notify.js";
 import { tabCounts } from "../data/catalogue.js";
 import {
   STALE_AFTER_MS,
@@ -481,6 +482,10 @@ routes.post("/review/:id{[0-9]+}", async (c) => {
       " its file has not arrived yet.";
   } else if (decision === "rejected") {
     note = `${submission.name} rejected.`;
+    // Nothing will publish it, so nothing else would close its issue.
+    c.executionCtx.waitUntil(
+      closeSubmissionIssue(c.env, submission, "Rejected in review."),
+    );
   } else {
     // Checked before claiming, so an approval nothing can publish leaves the
     // row alone rather than claiming and releasing it.

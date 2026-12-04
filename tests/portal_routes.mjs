@@ -2328,21 +2328,13 @@ const tests = {
     assert.equal(insert.params.at(-1), null);
   },
 
-  async "the queue opens with the process, each stage linking to its explanation"() {
+  async "the queue opens with the process, and there is no page of its own"() {
     const reviewer = { rows: { viewer: { ...USER, role: "reviewer" } } };
     const queue = await call("/syndex/review", { DB: stubDb(reviewer) }, SIGNED_IN);
-    for (const id of ["submitted", "validated", "checked", "published", "decided"]) {
-      assert.match(queue.body, new RegExp(`href="/syndex/review/process#${id}"`));
-    }
-
-    const process = await call("/syndex/review/process", { DB: stubDb(reviewer) }, SIGNED_IN);
-    assert.equal(process.status, 200);
-    for (const id of ["submitted", "validated", "checked", "published", "decided"]) {
-      assert.match(process.body, new RegExp(`<section id="${id}"`));
-    }
-    // Behind the same guard as the rest of the queue.
-    const anonymous = await call("/syndex/review/process", { DB: stubDb() });
-    assert.equal(anonymous.status, 401);
+    assert.match(queue.body, /aria-label="How a submission is reviewed"/);
+    assert.doesNotMatch(queue.body, /review\/process/);
+    const gone = await call("/syndex/review/process", { DB: stubDb(reviewer) }, SIGNED_IN);
+    assert.equal(gone.status, 404);
   },
 
   async "the publish command carries what the contributor wrote"() {
@@ -2353,7 +2345,7 @@ const tests = {
       citations: "2011ApJ...740...13Z\n2026arXiv260727467V",
     });
     const json = commands.split("\n").slice(1, commands.split("\n").indexOf("SYNDEX_EOF")).join("\n");
-    const entry = JSON.parse(json).files["example-grid"];
+    const entry = JSON.parse(json).files["example-grid.hdf5"];
 
     assert.equal(entry.display_name, "Example grid");
     assert.equal(entry.description, "It's a grid; $(rm -rf /) stays prose.");
@@ -2361,7 +2353,7 @@ const tests = {
     assert.equal(entry.set_current, true);
     // Quoted, so the shell expands nothing in the contributor's prose.
     assert.match(commands, /<<'SYNDEX_EOF'/);
-    assert.match(commands, /--metadata example-grid\.json --data-type grid --dry-run\n/);
+    assert.match(commands, /syndex-upload example-grid\.hdf5 --metadata example-grid\.json --data-type grid --dry-run\n/);
     assert.match(commands, /syndex-previews --only example-grid --apply$/);
   },
 
@@ -2394,7 +2386,10 @@ const tests = {
     assert.equal(payload.data_type, "grid");
     assert.equal(payload.report_url, `${ORIGIN}/syndex/publish/7`);
     assert.match(payload.fetch_url, /\/syndex\/validate\/7\/file\?expires=/);
-    const entry = payload.metadata.files["example-grid"];
+    // Unchecked, so assumed HDF5: the file carries an extension, and the
+    // metadata is keyed by the filename syndex-upload will see.
+    assert.equal(payload.filename, "example-grid.hdf5");
+    const entry = payload.metadata.files["example-grid.hdf5"];
     assert.equal(entry.display_name, "Example grid");
     assert.equal(entry.description, "A grid.");
     assert.deepEqual(entry.citations, ["2011ApJ...740...13Z", "2026arXiv260727467V"]);
@@ -2696,20 +2691,22 @@ const tests = {
     // Everything the card left out.
     assert.match(body, /Approve/);
     assert.match(body, /Reject/);
-    assert.match(body, /wrangler r2 object get/);
     assert.match(body, /Back to the queue/);
-    // Three steps, each acknowledged before its command is shown: approving
-    // without having opened the file is approving something nobody has read.
-    assert.match(body, /Fetch the file/);
-    assert.match(body, /Check it yourself/);
-    // Publishing is not a reviewer step any more: approving starts it.
-    assert.doesNotMatch(body, /syndex-upload/);
+    // One section per stage of the flow chart, each box linking to its own,
+    // and the stage it is waiting in marked.
+    for (const id of ["submitted", "validated", "checked", "decided", "published"]) {
+      assert.match(body, new RegExp(`href="#${id}"`));
+      assert.match(body, new RegExp(`<section id="${id}"`));
+    }
+    assert.match(body, /href="#checked"[^>]*aria-current="step"/);
+    // The commands in the stage they belong to, shown rather than hidden,
+    // and saved with an extension.
+    assert.match(body, /wrangler r2 object get [^<]* --file example-grid\.hdf5 --remote/);
+    assert.match(body, /syndex-check example-grid\.hdf5/);
+    // Publishing is not a reviewer step any more: approving starts it, so
+    // the page names the tool but carries no command to run it.
+    assert.doesNotMatch(body, /syndex-upload \S+ --metadata/);
     assert.match(body, /Approve and publish/);
-    assert.match(body, /id="fetch-7"[^>]*class="peer/);
-    // Steps in one list, so the CSS that gates each on the one before it has
-    // siblings to walk.
-    assert.match(body, /class="review-steps/);
-    assert.equal(body.match(/class="review-step"/g).length, 2);
   },
 
   async "the checker's verdict reaches the reviewer"() {
@@ -2918,7 +2915,8 @@ const tests = {
     }
 
     assert.equal(sent.length, 1);
-    assert.match(sent[0].body, /https:\/\/synthesizer-project\.org\/syndex\/review/);
+    // Straight to the submission, not the queue it is somewhere in.
+    assert.match(sent[0].body, /https:\/\/synthesizer-project\.org\/syndex\/review\/7\)/);
     assert.match(sent[0].body, /needs the reviewer role/);
     // An address given to a reviewer is not for a repository's readers.
     assert.doesNotMatch(sent[0].body, /@example\.org/);

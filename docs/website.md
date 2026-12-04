@@ -286,8 +286,10 @@ The workflow needs `SYNTHESIZER_R2_ACCESS_KEY_ID`,
 `SYNTHESIZER_R2_SECRET_ACCESS_KEY` and `SYNTHESIZER_D1_API_TOKEN` as Actions
 secrets, beside `SYNDEX_REPORT_SECRET`. Runner disk is 14 GB, so a grid larger
 than that fails to fetch and is published by hand. A submission typed `other`
-is never sent: somebody has to choose its type. `/syndex/review/process`
-explains each stage, and the queue opens with a flow chart linking to it.
+is never sent: somebody has to choose its type. Each submission's page is
+laid out as the stages of the flow chart at its top, each with the commands
+and controls it needs; the file is fetched as `<name>.<format>`, using the
+format the checker detected.
 
 ## Validation
 

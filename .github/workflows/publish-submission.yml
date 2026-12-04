@@ -48,9 +48,14 @@ jobs:
       - name: Read the request
         run: |
           name=$(jq -r .client_payload.name "$GITHUB_EVENT_PATH")
+          filename=$(jq -r '.client_payload.filename // .client_payload.name' "$GITHUB_EVENT_PATH")
           data_type=$(jq -r .client_payload.data_type "$GITHUB_EVENT_PATH")
           if ! [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
             echo "Refusing a dataset name the portal would not have accepted" >&2
+            exit 1
+          fi
+          if ! [[ "$filename" =~ ^[a-z0-9][a-z0-9-]*(\.[a-z0-9]+)?$ ]]; then
+            echo "Refusing a filename the portal would not have chosen" >&2
             exit 1
           fi
           if ! [[ "$data_type" =~ ^[a-z_]+$ ]]; then
@@ -62,10 +67,11 @@ jobs:
           echo "DATA_TYPE=$data_type" >> "$GITHUB_ENV"
           # Outside the checkout, so no dataset name can land on a file of
           # the repository's.
-          echo "SOURCE=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
+          echo "SOURCE=$RUNNER_TEMP/$filename" >> "$GITHUB_ENV"
 
       # The link is a credential and the logs are public: masked before curl
-      # can name it in an error. Saved under the dataset name, which is what
+      # can name it in an error. Saved under the filename the portal chose
+      # (the dataset name plus the detected format's extension), which is what
       # syndex-upload calls the file in R2 and keys the metadata on, in the
       # runner's temporary directory rather than the checkout.
       - name: Fetch the submitted file
